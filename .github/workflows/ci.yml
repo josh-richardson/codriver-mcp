@@ -10,7 +10,7 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -21,10 +21,24 @@ jobs:
           node-version: 20
           cache: npm
 
+      - name: Install X11 dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xdotool wmctrl xvfb scrot \
+            python3-gi gir1.2-atspi-2.0 at-spi2-core \
+            libx11-dev libxtst-dev libpng-dev
+
       - run: npm ci
 
       - run: npm run typecheck
 
-      - run: npm test
+      - name: Run tests
+        if: runner.os != 'Linux'
+        run: npm test
+
+      - name: Run tests (Linux - xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run npm test
 
       - run: npm run build

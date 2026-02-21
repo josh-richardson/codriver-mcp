@@ -302,4 +302,236 @@ describe('InputController', () => {
       expect(robot.mouseToggle).toHaveBeenCalledWith('up');
     });
   });
+
+  describe('click (Linux - xdotool)', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('should call xdotool for left click', async () => {
+      await controller.click({ coordinate: [100, 200] });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '100', '200', 'click', '1'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+      expect(robot.moveMouse).not.toHaveBeenCalled();
+    });
+
+    it('should handle right-click', async () => {
+      await controller.click({ coordinate: [50, 75], button: 'right' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '50', '75', 'click', '3'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should handle middle-click', async () => {
+      await controller.click({ coordinate: [50, 75], button: 'middle' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '50', '75', 'click', '2'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should handle double-click', async () => {
+      await controller.click({ coordinate: [300, 400], doubleClick: true });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '300', '400', 'click', '--repeat', '2', '--delay', '50', '1'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+  });
+
+  describe('type (Linux - xdotool)', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('should type text via xdotool', async () => {
+      await controller.type({ text: 'Hello World' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['type', '--clearmodifiers', 'Hello World'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+      expect(robot.typeString).not.toHaveBeenCalled();
+    });
+
+    it('should type slowly with delay', async () => {
+      await controller.type({ text: 'Hi', slowly: true });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['type', '--clearmodifiers', '--delay', '50', 'Hi'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+  });
+
+  describe('key (Linux - xdotool)', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('should press a single key via xdotool', async () => {
+      await controller.key({ key: 'enter' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['key', '--clearmodifiers', 'Return'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+      expect(robot.keyTap).not.toHaveBeenCalled();
+    });
+
+    it('should handle ctrl+c combination with X11 key names', async () => {
+      await controller.key({ key: 'ctrl+c' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['key', '--clearmodifiers', 'ctrl+c'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should map cmd to super on Linux', async () => {
+      await controller.key({ key: 'cmd+a' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['key', '--clearmodifiers', 'super+a'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should handle repeat', async () => {
+      await controller.key({ key: 'tab', repeat: 3 });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['key', '--clearmodifiers', '--repeat', '3', '--delay', '50', 'Tab'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should handle escape alias', async () => {
+      await controller.key({ key: 'esc' });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['key', '--clearmodifiers', 'Escape'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+  });
+
+  describe('scroll (Linux - xdotool)', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('should scroll down via xdotool', async () => {
+      await controller.scroll({ coordinate: [500, 500], direction: 'down', amount: 3 });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '500', '500', 'click', '--repeat', '3', '5'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should scroll up via xdotool', async () => {
+      await controller.scroll({ coordinate: [100, 100], direction: 'up', amount: 5 });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '100', '100', 'click', '--repeat', '5', '4'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should scroll left', async () => {
+      await controller.scroll({ coordinate: [0, 0], direction: 'left', amount: 2 });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '0', '0', 'click', '--repeat', '2', '6'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+
+    it('should scroll right', async () => {
+      await controller.scroll({ coordinate: [0, 0], direction: 'right', amount: 4 });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '0', '0', 'click', '--repeat', '4', '7'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+  });
+
+  describe('drag (Linux - xdotool)', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('should drag via xdotool with mousedown/mousemove/mouseup', async () => {
+      await controller.drag({
+        startCoordinate: [100, 200],
+        endCoordinate: [300, 400],
+      });
+
+      expect(mockExecFile).toHaveBeenCalledWith(
+        'xdotool',
+        ['mousemove', '--sync', '100', '200', 'mousedown', '1', 'mousemove', '--sync', '300', '400', 'mouseup', '1'],
+        expect.objectContaining({ timeout: 10000 }),
+        expect.any(Function)
+      );
+    });
+  });
 });

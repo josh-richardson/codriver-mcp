@@ -482,9 +482,202 @@ describe('AccessibilityReader', () => {
     });
   });
 
-  describe('unsupported platform', () => {
+  describe('Linux (AT-SPI2)', () => {
     beforeEach(() => {
       vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    // AT-SPI2 sample tree (same shape as macOS/Windows but with AT-SPI2 role names)
+    const sampleTreeATSPI = [
+      {
+        role: 'frame',
+        title: 'My App',
+        description: null,
+        value: null,
+        enabled: true,
+        position: [0, 0],
+        size: [1920, 1080],
+        children: [
+          {
+            role: 'tool bar',
+            title: 'Toolbar',
+            description: null,
+            value: null,
+            enabled: true,
+            position: [0, 0],
+            size: [1920, 38],
+            children: [
+              {
+                role: 'push button',
+                title: 'Save',
+                description: 'Save document',
+                value: null,
+                enabled: true,
+                position: [100, 5],
+                size: [80, 28],
+                children: [],
+              },
+              {
+                role: 'push button',
+                title: 'Open',
+                description: null,
+                value: null,
+                enabled: false,
+                position: [200, 5],
+                size: [80, 28],
+                children: [],
+              },
+            ],
+          },
+          {
+            role: 'text',
+            title: 'Search',
+            description: 'Search field',
+            value: 'hello',
+            enabled: true,
+            position: [500, 5],
+            size: [200, 28],
+            children: [],
+          },
+          {
+            role: 'label',
+            title: null,
+            description: 'Status',
+            value: 'Ready',
+            enabled: true,
+            position: [0, 1050],
+            size: [1920, 30],
+            children: [],
+          },
+        ],
+      },
+    ];
+
+    describe('readUI', () => {
+      it('should parse AT-SPI2 output into UIElement tree with refs', async () => {
+        mockExecResponse(sampleTreeATSPI);
+
+        const elements = await reader.readUI();
+
+        expect(elements).toHaveLength(1);
+        expect(elements[0].role).toBe('window'); // frame -> window
+        expect(elements[0].name).toBe('My App');
+        expect(elements[0].children).toBeDefined();
+      });
+
+      it('should call python3 on Linux', async () => {
+        mockExecResponse(sampleTreeATSPI);
+
+        await reader.readUI();
+
+        expect(mockExecFile).toHaveBeenCalledWith(
+          'python3',
+          expect.arrayContaining(['-c']),
+          expect.any(Object),
+          expect.any(Function)
+        );
+      });
+
+      it('should convert AT-SPI2 roles to friendly names', async () => {
+        mockExecResponse(sampleTreeATSPI);
+
+        const elements = await reader.readUI();
+
+        expect(elements[0].role).toBe('window'); // frame
+        expect(elements[0].children![0].role).toBe('toolbar'); // tool bar
+        expect(elements[0].children![0].children![0].role).toBe('button'); // push button
+        expect(elements[0].children![1].role).toBe('textfield'); // text
+        expect(elements[0].children![2].role).toBe('text'); // label
+      });
+
+      it('should filter for interactive elements (AT-SPI2 roles)', async () => {
+        mockExecResponse(sampleTreeATSPI);
+
+        const elements = await reader.readUI({ filter: 'interactive' });
+
+        const allRoles: string[] = [];
+        const collectRoles = (els: typeof elements) => {
+          for (const el of els) {
+            allRoles.push(el.role);
+            if (el.children) collectRoles(el.children);
+          }
+        };
+        collectRoles(elements);
+
+        expect(allRoles).not.toContain('text'); // label role filtered out
+        expect(allRoles).toContain('button'); // push button kept
+        expect(allRoles).toContain('textfield'); // text kept (it's interactive)
+      });
+
+      it('should handle empty tree', async () => {
+        mockExecResponse([]);
+
+        const elements = await reader.readUI();
+        expect(elements).toHaveLength(0);
+      });
+
+      it('should throw with AT-SPI2 install hint when gi not found', async () => {
+        mockExecError('No module named gi');
+
+        await expect(reader.readUI()).rejects.toThrow('AT-SPI2 Python bindings not found');
+      });
+
+      it('should throw when AT-SPI2 bus not available', async () => {
+        mockExecError('org.a11y.Bus not found');
+
+        await expect(reader.readUI()).rejects.toThrow('AT-SPI2 service not running');
+      });
+    });
+
+    describe('getElementByRef / getElementCenter (Linux)', () => {
+      it('should cache AT-SPI2 elements by ref', async () => {
+        mockExecResponse(sampleTreeATSPI);
+        await reader.readUI();
+
+        const saveBtn = reader.getElementByRef('ref_1');
+        expect(saveBtn).toBeDefined();
+        expect(saveBtn!.role).toBe('button');
+        expect(saveBtn!.name).toBe('Save');
+      });
+
+      it('should calculate element center for AT-SPI2 elements', async () => {
+        mockExecResponse(sampleTreeATSPI);
+        await reader.readUI();
+
+        const center = reader.getElementCenter('ref_1');
+        expect(center).toBeDefined();
+        expect(center![0]).toBe(140); // 100 + 80/2
+        expect(center![1]).toBe(19);  // 5 + 28/2
+      });
+    });
+
+    describe('findElements (Linux)', () => {
+      it('should find elements by name in AT-SPI2 tree', async () => {
+        mockExecResponse(sampleTreeATSPI);
+        const elements = await reader.readUI();
+
+        const matches = reader.findElements(elements, 'Save');
+        expect(matches).toHaveLength(1);
+        expect(matches[0].name).toBe('Save');
+      });
+
+      it('should find elements by friendly role', async () => {
+        mockExecResponse(sampleTreeATSPI);
+        const elements = await reader.readUI();
+
+        const matches = reader.findElements(elements, 'button');
+        expect(matches.length).toBeGreaterThanOrEqual(2);
+      });
+    });
+  });
+
+  describe('unsupported platform', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'freebsd' });
     });
 
     afterEach(() => {

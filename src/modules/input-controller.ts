@@ -1,7 +1,8 @@
 /**
  * InputController Module
  * Mouse: Swift/CGEvent on macOS (robotjs moveMouse broken on Sequoia), robotjs on Windows
- * Keyboard: robotjs (cross-platform)
+ * Keyboard: robotjs (cross-platform, macOS + Windows)
+ * Linux: xdotool for ALL input (mouse + keyboard), avoiding robotjs native compilation
  */
 
 import robot from '@jitsi/robotjs';
@@ -56,6 +57,51 @@ const KEY_MAP: Record<string, string> = {
   numlock: 'numlock',
 };
 
+// Map user-friendly key names to X11 keysym names (for xdotool on Linux)
+const LINUX_KEY_MAP: Record<string, string> = {
+  // Modifiers
+  ctrl: 'ctrl',
+  alt: 'alt',
+  shift: 'shift',
+  cmd: 'super',
+  meta: 'super',
+  win: 'super',
+
+  // Navigation
+  enter: 'Return',
+  return: 'Return',
+  tab: 'Tab',
+  escape: 'Escape',
+  esc: 'Escape',
+  backspace: 'BackSpace',
+  delete: 'Delete',
+  del: 'Delete',
+  space: 'space',
+
+  // Arrow keys
+  up: 'Up',
+  down: 'Down',
+  left: 'Left',
+  right: 'Right',
+
+  // Page navigation
+  home: 'Home',
+  end: 'End',
+  pageup: 'Page_Up',
+  pagedown: 'Page_Down',
+
+  // Function keys
+  f1: 'F1', f2: 'F2', f3: 'F3', f4: 'F4',
+  f5: 'F5', f6: 'F6', f7: 'F7', f8: 'F8',
+  f9: 'F9', f10: 'F10', f11: 'F11', f12: 'F12',
+
+  // Special
+  printscreen: 'Print',
+  insert: 'Insert',
+  capslock: 'Caps_Lock',
+  numlock: 'Num_Lock',
+};
+
 // Modifier keys that robotjs treats as modifiers in keyTap
 const MODIFIER_KEYS = new Set(['control', 'command', 'alt', 'shift']);
 
@@ -68,12 +114,28 @@ function resolveKey(name: string): string {
 }
 
 /**
+ * Resolve a user-friendly key name to X11 keysym name for xdotool.
+ */
+function resolveKeyLinux(name: string): string {
+  const lower = name.toLowerCase().trim();
+  return LINUX_KEY_MAP[lower] ?? lower;
+}
+
+/**
  * Execute a Swift snippet for mouse operations.
  * Uses CGEvent API which works reliably on macOS Sequoia.
  */
 async function swiftMouse(code: string): Promise<string> {
   const script = `import CoreGraphics\n${code}`;
   const { stdout } = await execFileAsync('swift', ['-e', script], { timeout: 10000 });
+  return stdout.trim();
+}
+
+/**
+ * Run xdotool with the given arguments (Linux only).
+ */
+async function xdotool(...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('xdotool', args, { timeout: 10000 });
   return stdout.trim();
 }
 
@@ -86,7 +148,9 @@ export class InputController {
     const { coordinate, button = 'left', doubleClick = false } = options;
     const [x, y] = coordinate;
 
-    if (process.platform === 'darwin') {
+    if (process.platform === 'linux') {
+      await this.clickLinux(x, y, button, doubleClick);
+    } else if (process.platform === 'darwin') {
       await this.clickMacOS(x, y, button, doubleClick);
     } else {
       robot.moveMouse(x, y);
@@ -104,6 +168,11 @@ export class InputController {
   async type(options: TypeOptions): Promise<void> {
     const { text, slowly = false } = options;
 
+    if (process.platform === 'linux') {
+      await this.typeLinux(text, slowly);
+      return;
+    }
+
     if (slowly) {
       for (const char of text) {
         robot.typeString(char);
@@ -119,6 +188,11 @@ export class InputController {
    */
   async key(options: KeyOptions): Promise<void> {
     const { key, repeat = 1 } = options;
+
+    if (process.platform === 'linux') {
+      await this.keyLinux(key, repeat);
+      return;
+    }
 
     const parts = key.split('+').map((p) => resolveKey(p));
     const modifiers: string[] = [];
@@ -158,7 +232,9 @@ export class InputController {
     const [sx, sy] = startCoordinate;
     const [ex, ey] = endCoordinate;
 
-    if (process.platform === 'darwin') {
+    if (process.platform === 'linux') {
+      await this.dragLinux(sx, sy, ex, ey);
+    } else if (process.platform === 'darwin') {
       await this.dragMacOS(sx, sy, ex, ey);
     } else {
       robot.moveMouse(sx, sy);
@@ -176,7 +252,9 @@ export class InputController {
     const { coordinate, direction, amount = 3 } = options;
     const [x, y] = coordinate;
 
-    if (process.platform === 'darwin') {
+    if (process.platform === 'linux') {
+      await this.scrollLinux(x, y, direction, amount);
+    } else if (process.platform === 'darwin') {
       await this.scrollMacOS(x, y, direction, amount);
     } else {
       robot.moveMouse(x, y);
@@ -187,6 +265,54 @@ export class InputController {
         case 'right': robot.scrollMouse(amount, 0); break;
       }
     }
+  }
+
+  // --- Linux xdotool implementations ---
+
+  private async clickLinux(x: number, y: number, button: string, doubleClick: boolean): Promise<void> {
+    const btn = button === 'right' ? '3' : button === 'middle' ? '2' : '1';
+
+    if (doubleClick) {
+      await xdotool('mousemove', '--sync', String(x), String(y), 'click', '--repeat', '2', '--delay', '50', btn);
+    } else {
+      await xdotool('mousemove', '--sync', String(x), String(y), 'click', btn);
+    }
+  }
+
+  private async typeLinux(text: string, slowly: boolean): Promise<void> {
+    if (slowly) {
+      await xdotool('type', '--clearmodifiers', '--delay', '50', text);
+    } else {
+      await xdotool('type', '--clearmodifiers', text);
+    }
+  }
+
+  private async keyLinux(key: string, repeat: number): Promise<void> {
+    const parts = key.split('+').map((p) => resolveKeyLinux(p));
+    const keycombo = parts.join('+');
+
+    if (repeat > 1) {
+      await xdotool('key', '--clearmodifiers', '--repeat', String(repeat), '--delay', '50', keycombo);
+    } else {
+      await xdotool('key', '--clearmodifiers', keycombo);
+    }
+  }
+
+  private async dragLinux(sx: number, sy: number, ex: number, ey: number): Promise<void> {
+    await xdotool('mousemove', '--sync', String(sx), String(sy), 'mousedown', '1', 'mousemove', '--sync', String(ex), String(ey), 'mouseup', '1');
+  }
+
+  private async scrollLinux(x: number, y: number, direction: string, amount: number): Promise<void> {
+    let btn: string;
+    switch (direction) {
+      case 'up': btn = '4'; break;
+      case 'down': btn = '5'; break;
+      case 'left': btn = '6'; break;
+      case 'right': btn = '7'; break;
+      default: btn = '5'; break;
+    }
+
+    await xdotool('mousemove', '--sync', String(x), String(y), 'click', '--repeat', String(amount), btn);
   }
 
   // --- macOS Swift/CGEvent implementations ---

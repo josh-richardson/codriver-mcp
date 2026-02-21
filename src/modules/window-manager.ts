@@ -3,9 +3,11 @@
  * Handles window enumeration, focus, and management.
  * macOS: CoreGraphics (listing) + AppleScript (focus).
  * Windows: PowerShell + inline C# (Win32 P/Invoke).
+ * Linux: wmctrl (listing) + xdotool (focus).
  */
 
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import type { WindowInfo } from '../types/index.js';
 
@@ -19,6 +21,12 @@ function escapePowerShell(str: string): string {
   return str.replace(/'/g, "''");
 }
 
+/** Execute xdotool with given arguments */
+async function xdotoolExec(...args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('xdotool', args, { timeout: 10000 });
+  return stdout.trim();
+}
+
 export class WindowManager {
   /**
    * List all open windows with title, process name, position, and size.
@@ -26,6 +34,7 @@ export class WindowManager {
   async listWindows(): Promise<WindowInfo[]> {
     if (process.platform === 'darwin') return this.listWindowsMacOS();
     if (process.platform === 'win32') return this.listWindowsWindows();
+    if (process.platform === 'linux') return this.listWindowsLinux();
     throw new Error(`Window listing not implemented for ${process.platform}.`);
   }
 
@@ -35,6 +44,7 @@ export class WindowManager {
   async focusWindow(titleOrId: string | number): Promise<void> {
     if (process.platform === 'darwin') return this.focusWindowMacOS(String(titleOrId));
     if (process.platform === 'win32') return this.focusWindowWindows(String(titleOrId));
+    if (process.platform === 'linux') return this.focusWindowLinux(String(titleOrId));
     throw new Error(`Window focus not implemented for ${process.platform}.`);
   }
 
@@ -356,6 +366,74 @@ if ($proc) {
         throw error;
       }
       throw new Error(`Failed to focus window: ${msg}`);
+    }
+  }
+
+  // --- Linux Implementation ---
+
+  private async listWindowsLinux(): Promise<WindowInfo[]> {
+    try {
+      // Get the active window ID (decimal) from xdotool
+      const activeWindowDecimal = await xdotoolExec('getactivewindow');
+      const activeWindowId = parseInt(activeWindowDecimal, 10);
+
+      // Get window list from wmctrl
+      const { stdout } = await execFileAsync('wmctrl', ['-l', '-G', '-p'], {
+        timeout: 10000,
+      });
+
+      const lines = stdout.split('\n').filter((line) => line.trim() !== '');
+      const windows: WindowInfo[] = [];
+
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 9) continue;
+
+        const windowId = parseInt(parts[0], 16);
+        const pid = parseInt(parts[2], 10);
+        const x = parseInt(parts[3], 10);
+        const y = parseInt(parts[4], 10);
+        const width = parseInt(parts[5], 10);
+        const height = parseInt(parts[6], 10);
+        const title = parts.slice(8).join(' ');
+
+        let processName = '';
+        try {
+          processName = readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+        } catch {
+          // Process may have exited or we may not have permission
+        }
+
+        windows.push({
+          id: windowId,
+          processName,
+          title,
+          x,
+          y,
+          width,
+          height,
+          isFocused: windowId === activeWindowId,
+        });
+      }
+
+      return windows;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to list windows: ${msg}`);
+    }
+  }
+
+  private async focusWindowLinux(title: string): Promise<void> {
+    try {
+      // Try xdotool search + windowactivate first
+      await xdotoolExec('search', '--name', title, 'windowactivate', '--sync');
+    } catch {
+      // Fallback to wmctrl -a
+      try {
+        await execFileAsync('wmctrl', ['-a', title], { timeout: 10000 });
+      } catch {
+        throw new Error(`Window with title containing "${title}" not found`);
+      }
     }
   }
 }

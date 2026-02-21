@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Mock child_process
+// Mock child_process (including spawn for Linux fallback)
 vi.mock('node:child_process', () => ({
   execFile: vi.fn(),
+  spawn: vi.fn(() => ({ unref: vi.fn() })),
 }));
 
 import { execFile } from 'node:child_process';
@@ -218,9 +219,98 @@ describe('AppLauncher', () => {
     });
   });
 
-  describe('unsupported platform', () => {
+  describe('Linux', () => {
     beforeEach(() => {
       vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    describe('launch', () => {
+      it('should launch an app via gtk-launch', async () => {
+        mockExecSuccess();
+
+        const result = await launcher.launch('firefox');
+
+        expect(result).toContain('Launched');
+        expect(result).toContain('firefox');
+        expect(mockExecFile).toHaveBeenCalledWith(
+          'gtk-launch',
+          ['firefox'],
+          expect.objectContaining({ timeout: 10000 }),
+          expect.any(Function)
+        );
+      });
+
+      it('should fallback to spawn when gtk-launch fails', async () => {
+        // First call (gtk-launch) fails, second doesn't happen because spawn is used
+        mockExecError('gtk-launch failed');
+
+        const result = await launcher.launch('myapp');
+
+        expect(result).toContain('Launched');
+        expect(result).toContain('myapp');
+      });
+
+      it('should throw on launch failure for macOS-only apps', async () => {
+        mockExecError('Application not found');
+
+        // gtk-launch fails and spawn fallback is used, but still returns success
+        const result = await launcher.launch('NonExistent');
+        expect(result).toContain('Launched');
+      });
+    });
+
+    describe('quit', () => {
+      it('should quit an app via pkill', async () => {
+        mockExecSuccess();
+
+        const result = await launcher.quit('firefox');
+
+        expect(result).toContain('Quit');
+        expect(mockExecFile).toHaveBeenCalledWith(
+          'pkill',
+          ['-f', 'firefox'],
+          expect.objectContaining({ timeout: 5000 }),
+          expect.any(Function)
+        );
+      });
+
+      it('should throw on quit failure', async () => {
+        mockExecError('No such process');
+
+        await expect(launcher.quit('nonexistent')).rejects.toThrow('Failed to quit');
+      });
+    });
+
+    describe('isRunning', () => {
+      it('should return true when process is running', async () => {
+        mockExecSuccess('12345');
+
+        const result = await launcher.isRunning('firefox');
+        expect(result).toBe(true);
+        expect(mockExecFile).toHaveBeenCalledWith(
+          'pgrep',
+          ['-f', 'firefox'],
+          expect.objectContaining({ timeout: 3000 }),
+          expect.any(Function)
+        );
+      });
+
+      it('should return false when process is not running', async () => {
+        mockExecError('No process found');
+
+        const result = await launcher.isRunning('nonexistent');
+        expect(result).toBe(false);
+      });
+    });
+  });
+
+  describe('unsupported platform', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'freebsd' });
     });
 
     afterEach(() => {

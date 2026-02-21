@@ -2,9 +2,10 @@
  * AppLauncher Module
  * macOS: AppleScript/osascript
  * Windows: PowerShell (Start-Process, Stop-Process, Get-Process)
+ * Linux: gtk-launch / pkill / pgrep
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -24,6 +25,7 @@ export class AppLauncher {
   async launch(appName: string): Promise<string> {
     if (process.platform === 'darwin') return this.launchMacOS(appName);
     if (process.platform === 'win32') return this.launchWindows(appName);
+    if (process.platform === 'linux') return this.launchLinux(appName);
     throw new Error(`App launching not implemented for ${process.platform}.`);
   }
 
@@ -33,6 +35,7 @@ export class AppLauncher {
   async quit(appName: string): Promise<string> {
     if (process.platform === 'darwin') return this.quitMacOS(appName);
     if (process.platform === 'win32') return this.quitWindows(appName);
+    if (process.platform === 'linux') return this.quitLinux(appName);
     throw new Error(`App quitting not implemented for ${process.platform}.`);
   }
 
@@ -42,6 +45,7 @@ export class AppLauncher {
   async isRunning(appName: string): Promise<boolean> {
     if (process.platform === 'darwin') return this.isRunningMacOS(appName);
     if (process.platform === 'win32') return this.isRunningWindows(appName);
+    if (process.platform === 'linux') return this.isRunningLinux(appName);
     return false;
   }
 
@@ -131,6 +135,42 @@ try {
     try {
       const { stdout } = await execFileAsync('powershell', [...PS_FLAGS, script], { timeout: 5000 });
       return stdout.trim() === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  // --- Linux Implementation ---
+
+  private async launchLinux(appName: string): Promise<string> {
+    try {
+      await execFileAsync('gtk-launch', [appName], { timeout: 10000 });
+      return `Launched: ${appName}`;
+    } catch {
+      // Fallback: direct execution, detached
+      const child = spawn(appName, [], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      return `Launched: ${appName}`;
+    }
+  }
+
+  private async quitLinux(appName: string): Promise<string> {
+    try {
+      await execFileAsync('pkill', ['-f', appName], { timeout: 5000 });
+      return `Quit: ${appName}`;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to quit "${appName}": ${msg}`);
+    }
+  }
+
+  private async isRunningLinux(appName: string): Promise<boolean> {
+    try {
+      await execFileAsync('pgrep', ['-f', appName], { timeout: 3000 });
+      return true;
     } catch {
       return false;
     }

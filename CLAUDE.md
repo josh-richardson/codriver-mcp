@@ -6,22 +6,22 @@
 
 **Analogy:** What "Claude in Chrome" is for the browser, CoDriver is for the entire desktop.
 
-**Current Status:** v0.5.0 - macOS + Windows Support
+**Current Status:** v0.6.0 - macOS + Windows + Linux (X11) Support
 
 ## Architecture
 
 ```
-Claude Code (Mac/Windows)
+Claude Code (Mac/Windows/Linux)
   |
   | MCP Protocol (stdio local / HTTP remote)
   |
-CoDriver MCP Server (macOS / Windows)
+CoDriver MCP Server (macOS / Windows / Linux X11)
   |
-  +-- ScreenCapture       - screenshot-desktop + sharp (cross-platform)
-  +-- InputController     - Swift/CGEvent (macOS) | robotjs (Windows)
-  +-- WindowManager       - Swift/CoreGraphics (macOS) | PowerShell+Win32 (Windows)
-  +-- AccessibilityReader - JXA/osascript (macOS) | PowerShell+UIA (Windows)
-  +-- AppLauncher         - AppleScript (macOS) | PowerShell (Windows)
+  +-- ScreenCapture       - screenshot-desktop + sharp (cross-platform, scrot on Linux)
+  +-- InputController     - Swift/CGEvent (macOS) | robotjs (Windows) | xdotool (Linux)
+  +-- WindowManager       - Swift/CoreGraphics (macOS) | PowerShell+Win32 (Windows) | wmctrl+xdotool (Linux)
+  +-- AccessibilityReader - JXA/osascript (macOS) | PowerShell+UIA (Windows) | AT-SPI2/pyatspi (Linux)
+  +-- AppLauncher         - AppleScript (macOS) | PowerShell (Windows) | gtk-launch/pkill (Linux)
   +-- OCR Engine          - tesseract.js (cross-platform)
 ```
 

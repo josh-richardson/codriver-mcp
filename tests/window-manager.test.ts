@@ -5,8 +5,16 @@ vi.mock('node:child_process', () => ({
   execFile: vi.fn(),
 }));
 
+// Mock node:fs for Linux /proc/pid/comm reads
+vi.mock('node:fs', () => ({
+  readFileSync: vi.fn(() => 'firefox\n'),
+}));
+
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { WindowManager } from '../src/modules/window-manager.js';
+
+const mockReadFileSync = vi.mocked(readFileSync);
 
 const mockExecFile = vi.mocked(execFile);
 
@@ -189,9 +197,162 @@ describe('WindowManager', () => {
     });
   });
 
-  describe('unsupported platform', () => {
+  describe('Linux', () => {
     beforeEach(() => {
       vi.stubGlobal('process', { ...process, platform: 'linux' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    describe('listWindows', () => {
+      it('should parse wmctrl output into WindowInfo array', async () => {
+        let callCount = 0;
+        mockExecFile.mockImplementation((cmd, _args, _opts, callback) => {
+          const cb = typeof _opts === 'function' ? _opts : callback;
+          if (typeof cb === 'function') {
+            if (callCount === 0) {
+              // xdotool getactivewindow
+              (cb as (err: Error | null, result: { stdout: string; stderr: string }) => void)(null, {
+                stdout: '12345678',
+                stderr: '',
+              });
+            } else {
+              // wmctrl -l -G -p
+              (cb as (err: Error | null, result: { stdout: string; stderr: string }) => void)(null, {
+                stdout: '0x00bc614e  0 1234   0    25   1920 1055 hostname Desktop\n0x00bc614f  0 5678   100  50   1200 800  hostname Google\n',
+                stderr: '',
+              });
+            }
+            callCount++;
+          }
+          return undefined as never;
+        });
+
+        // 0x00bc614e = 12345678 decimal
+        const windows = await wm.listWindows();
+
+        expect(windows).toHaveLength(2);
+        expect(windows[0]).toEqual({
+          id: 0x00bc614e,
+          processName: 'firefox',
+          title: 'Desktop',
+          x: 0,
+          y: 25,
+          width: 1920,
+          height: 1055,
+          isFocused: true,
+        });
+        expect(windows[1]).toEqual({
+          id: 0x00bc614f,
+          processName: 'firefox',
+          title: 'Google',
+          x: 100,
+          y: 50,
+          width: 1200,
+          height: 800,
+          isFocused: false,
+        });
+      });
+
+      it('should handle /proc read failures gracefully', async () => {
+        let callCount = 0;
+        mockExecFile.mockImplementation((cmd, _args, _opts, callback) => {
+          const cb = typeof _opts === 'function' ? _opts : callback;
+          if (typeof cb === 'function') {
+            if (callCount === 0) {
+              (cb as (err: Error | null, result: { stdout: string; stderr: string }) => void)(null, {
+                stdout: '100',
+                stderr: '',
+              });
+            } else {
+              (cb as (err: Error | null, result: { stdout: string; stderr: string }) => void)(null, {
+                stdout: '0x00000001  0 9999   0    0   100  100  hostname Test\n',
+                stderr: '',
+              });
+            }
+            callCount++;
+          }
+          return undefined as never;
+        });
+        mockReadFileSync.mockImplementation(() => { throw new Error('ENOENT'); });
+
+        const windows = await wm.listWindows();
+
+        expect(windows).toHaveLength(1);
+        expect(windows[0].processName).toBe('');
+      });
+
+      it('should throw on wmctrl error', async () => {
+        let callCount = 0;
+        mockExecFile.mockImplementation((cmd, _args, _opts, callback) => {
+          const cb = typeof _opts === 'function' ? _opts : callback;
+          if (typeof cb === 'function') {
+            if (callCount === 0) {
+              (cb as (err: Error | null, result: { stdout: string; stderr: string }) => void)(null, {
+                stdout: '100',
+                stderr: '',
+              });
+            } else {
+              (cb as (err: Error | null) => void)(new Error('wmctrl not found'));
+            }
+            callCount++;
+          }
+          return undefined as never;
+        });
+
+        await expect(wm.listWindows()).rejects.toThrow('Failed to list windows');
+      });
+    });
+
+    describe('focusWindow', () => {
+      it('should focus window via xdotool', async () => {
+        mockExecSuccess('');
+
+        await expect(wm.focusWindow('Firefox')).resolves.toBeUndefined();
+        expect(mockExecFile).toHaveBeenCalledWith(
+          'xdotool',
+          ['search', '--name', 'Firefox', 'windowactivate', '--sync'],
+          expect.objectContaining({ timeout: 10000 }),
+          expect.any(Function)
+        );
+      });
+
+      it('should fallback to wmctrl when xdotool fails', async () => {
+        let callCount = 0;
+        mockExecFile.mockImplementation((cmd, _args, _opts, callback) => {
+          const cb = typeof _opts === 'function' ? _opts : callback;
+          if (typeof cb === 'function') {
+            if (callCount === 0) {
+              // xdotool fails
+              (cb as (err: Error | null) => void)(new Error('No window found'));
+            } else {
+              // wmctrl succeeds
+              (cb as (err: Error | null, result: { stdout: string; stderr: string }) => void)(null, {
+                stdout: '',
+                stderr: '',
+              });
+            }
+            callCount++;
+          }
+          return undefined as never;
+        });
+
+        await expect(wm.focusWindow('Firefox')).resolves.toBeUndefined();
+      });
+
+      it('should throw when both xdotool and wmctrl fail', async () => {
+        mockExecError('Window not found');
+
+        await expect(wm.focusWindow('NonExistent')).rejects.toThrow('not found');
+      });
+    });
+  });
+
+  describe('unsupported platform', () => {
+    beforeEach(() => {
+      vi.stubGlobal('process', { ...process, platform: 'freebsd' });
     });
 
     afterEach(() => {

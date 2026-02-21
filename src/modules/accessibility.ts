@@ -32,6 +32,10 @@ const INTERACTIVE_ROLES = new Set([
   'Hyperlink', 'Tab', 'TabItem', 'MenuItem', 'Menu', 'MenuBar',
   'ToolBar', 'List', 'ListItem', 'Table', 'Tree', 'TreeItem',
   'DataGrid', 'DataItem', 'ScrollBar', 'Spinner',
+  // Linux AT-SPI2 roles
+  'push button', 'check box', 'radio button', 'text', 'password text',
+  'combo box', 'menu item', 'slider', 'spin button', 'link',
+  'page tab', 'toggle button', 'tree item', 'list item',
 ]);
 
 export class AccessibilityReader {
@@ -50,6 +54,8 @@ export class AccessibilityReader {
       rawTree = await this.readTreeJXA(windowTitle, depth);
     } else if (process.platform === 'win32') {
       rawTree = await this.readTreeUIA(windowTitle, depth);
+    } else if (process.platform === 'linux') {
+      rawTree = await this.readTreeATSPI(windowTitle, depth);
     } else {
       throw new Error(`Accessibility reading not implemented for ${process.platform}.`);
     }
@@ -329,6 +335,165 @@ Write-Output ([UIAReader]::ReadTree('${safeTitle}', ${maxDepth}))
     }
   }
 
+  // --- Linux AT-SPI2 Implementation ---
+
+  private async readTreeATSPI(windowTitle: string | undefined, maxDepth: number): Promise<RawUIElement[]> {
+    const safeTitle = windowTitle?.replace(/'/g, "\\'") ?? '';
+
+    // Python script using pyatspi (AT-SPI2 bindings via GObject introspection)
+    const pythonScript = `
+import json, sys
+try:
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+except Exception as e:
+    print(json.dumps([]))
+    sys.exit(0)
+
+def read_element(accessible, depth, max_depth):
+    if accessible is None or depth > max_depth:
+        return None
+    try:
+        role = accessible.get_role_name()
+        name = accessible.get_name() or ""
+        desc = accessible.get_description() or ""
+        try:
+            comp = accessible.get_component_iface()
+            if comp:
+                ext = comp.get_extents(Atspi.CoordType.SCREEN)
+                pos = [ext.x, ext.y]
+                size = [ext.width, ext.height]
+            else:
+                pos = None
+                size = None
+        except:
+            pos = None
+            size = None
+
+        value = None
+        try:
+            text_iface = accessible.get_text_iface()
+            if text_iface:
+                value = text_iface.get_text(0, text_iface.get_character_count())
+        except:
+            pass
+        if value is None:
+            try:
+                val_iface = accessible.get_value_iface()
+                if val_iface:
+                    value = str(val_iface.get_current_value())
+            except:
+                pass
+
+        try:
+            state_set = accessible.get_state_set()
+            enabled = state_set.contains(Atspi.StateType.SENSITIVE)
+        except:
+            enabled = None
+
+        children = []
+        if depth < max_depth:
+            try:
+                for i in range(accessible.get_child_count()):
+                    child = accessible.get_child_at_index(i)
+                    child_data = read_element(child, depth + 1, max_depth)
+                    if child_data:
+                        children.append(child_data)
+            except:
+                pass
+
+        return {
+            "role": role,
+            "title": name if name else None,
+            "description": desc if desc else None,
+            "value": value,
+            "enabled": enabled,
+            "position": pos,
+            "size": size,
+            "children": children
+        }
+    except:
+        return None
+
+desktop = Atspi.get_desktop(0)
+results = []
+target_title = '${safeTitle}'
+
+for i in range(desktop.get_child_count()):
+    app = desktop.get_child_at_index(i)
+    if app is None:
+        continue
+    app_name = app.get_name() or ""
+
+    if target_title:
+        # Search windows matching the title
+        for j in range(app.get_child_count()):
+            win = app.get_child_at_index(j)
+            if win is None:
+                continue
+            win_name = win.get_name() or ""
+            if target_title.lower() in win_name.lower() or target_title.lower() in app_name.lower():
+                data = read_element(win, 0, ${maxDepth})
+                if data:
+                    results.append(data)
+    else:
+        # No title filter: get active app's windows
+        try:
+            state_set = app.get_state_set()
+            if state_set and state_set.contains(Atspi.StateType.ACTIVE):
+                for j in range(app.get_child_count()):
+                    win = app.get_child_at_index(j)
+                    data = read_element(win, 0, ${maxDepth})
+                    if data:
+                        results.append(data)
+        except:
+            pass
+
+# If no active app found and no title, try all apps
+if not target_title and not results:
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app is None:
+            continue
+        for j in range(app.get_child_count()):
+            win = app.get_child_at_index(j)
+            data = read_element(win, 0, ${maxDepth})
+            if data:
+                results.append(data)
+        if results:
+            break
+
+print(json.dumps(results))
+`;
+
+    try {
+      const { stdout } = await execFileAsync('python3', ['-c', pythonScript], {
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: 60000,
+      });
+
+      const trimmed = stdout.trim();
+      if (!trimmed || trimmed === '[]') return [];
+      return JSON.parse(trimmed) as RawUIElement[];
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('No module named') || msg.includes('gi')) {
+        throw new Error(
+          'AT-SPI2 Python bindings not found. ' +
+          'Install with: sudo apt install python3-gi gir1.2-atspi-2.0 at-spi2-core'
+        );
+      }
+      if (msg.includes('org.a11y.Bus')) {
+        throw new Error(
+          'AT-SPI2 service not running. ' +
+          'Ensure at-spi2-core is installed and the accessibility bus is available.'
+        );
+      }
+      throw new Error(`Failed to read accessibility tree: ${msg}`);
+    }
+  }
+
   /**
    * Recursively assign ref IDs to raw elements and build the cache.
    */
@@ -485,6 +650,41 @@ Write-Output ([UIAReader]::ReadTree('${safeTitle}', ${maxDepth}))
       Calendar: 'datefield',
       Custom: 'custom',
       Unknown: 'unknown',
+      // Linux AT-SPI2 roles
+      'push button': 'button',
+      'check box': 'checkbox',
+      'radio button': 'radio',
+      'toggle button': 'toggle',
+      'text': 'textfield',
+      'password text': 'password',
+      'combo box': 'combobox',
+      'menu item': 'menuitem',
+      'menu bar': 'menubar',
+      'menu': 'menu',
+      'tool bar': 'toolbar',
+      'page tab': 'tab',
+      'page tab list': 'tabgroup',
+      'slider': 'slider',
+      'spin button': 'spinner',
+      'scroll bar': 'scrollbar',
+      'status bar': 'statusbar',
+      'link': 'link',
+      'list': 'list',
+      'list item': 'listitem',
+      'table': 'table',
+      'table cell': 'cell',
+      'tree': 'outline',
+      'tree item': 'treeitem',
+      'frame': 'window',
+      'dialog': 'dialog',
+      'panel': 'group',
+      'filler': 'group',
+      'label': 'text',
+      'image': 'image',
+      'separator': 'separator',
+      'heading': 'heading',
+      'document frame': 'webarea',
+      'unknown': 'unknown',
     };
     return map[role] ?? role.replace(/^AX/, '').toLowerCase();
   }
